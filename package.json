@@ -1,0 +1,23 @@
+{
+  "name": "gif-server-async-ai",
+  "version": "1.0.0",
+  "description": "Async GIF creation with BullMQ + FFmpeg + Hugging Face (free/open models)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "worker": "node worker.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "bullmq": "^5.11.0",
+    "express": "^4.18.2",
+    "fluent-ffmpeg": "^2.1.2",
+    "ioredis": "^5.4.1",
+    "multer": "^1.4.5-lts.1",
+    "morgan": "^1.10.0",
+    "rimraf": "^5.0.0",
+    "uuid": "^9.0.0"
+  }
+}

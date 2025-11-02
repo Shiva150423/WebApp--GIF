@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>GIF Server (Async) — Upload & Track</title>
+  <style>
+    body{font-family:system-ui,Arial;max-width:900px;margin:28px auto;padding:12px;color:#111}
+    h1{margin-top:0}
+    label{font-size:13px;color:#555;display:block;margin-top:8px}
+    .control{margin:8px 0;padding:12px;border:1px solid #eee;border-radius:8px;background:#fafafa}
+    button{padding:10px 14px;border-radius:8px;border:0;background:#2b6cff;color:white;cursor:pointer}
+    .secondary{background:#eee;color:#333}
+    #status{margin-top:12px}
+    img.result{max-width:360px;border:1px solid #ddd}
+    pre{background:#f6f6f6;padding:8px;border-radius:6px}
+  </style>
+</head>
+<body>
+  <h1>Async GIF Creator (Queue + AI metadata)</h1>
+  <p>Upload images (multiple) or a single video. The server will queue the job and process it asynchronously. AI metadata uses Hugging Face free models (HF token required on server).</p>
+
+  <div class="control">
+    <form id="gifForm">
+      <label>Files (images or one video)</label>
+      <input id="files" name="files" type="file" multiple accept="image/*,video/*" />
+
+      <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+        <div>
+          <label>FPS</label>
+          <input name="fps" type="number" value="10" min="1" style="width:100px" />
+        </div>
+        <div>
+          <label>Width</label>
+          <input name="width" type="number" placeholder="auto" style="width:100px" />
+        </div>
+        <div>
+          <label>Height</label>
+          <input name="height" type="number" placeholder="auto" style="width:100px" />
+        </div>
+        <div>
+          <label>Loop (0=infinite)</label>
+          <input name="loop" type="number" value="0" style="width:100px" />
+        </div>
+        <div>
+          <label>Colors</label>
+          <input name="colors" type="number" value="256" min="2" max="256" style="width:100px" />
+        </div>
+      </div>
+
+      <div style="margin-top:10px">
+        <button type="submit">Upload & Enqueue</button>
+      </div>
+    </form>
+  </div>
+
+  <div id="status"></div>
+
+<script>
+const form = document.getElementById('gifForm');
+const filesInput = document.getElementById('files');
+const statusDiv = document.getElementById('status');
+let pollInterval = null;
+
+form.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!filesInput.files.length) { alert('Choose at least one file'); return; }
+
+  const fd = new FormData();
+  for (const f of filesInput.files) {
+    fd.append('images[]', f, f.name);
+  }
+  const formEl = e.target;
+  fd.append('fps', formEl.fps.value);
+  if (formEl.width.value) fd.append('width', formEl.width.value);
+  if (formEl.height.value) fd.append('height', formEl.height.value);
+  fd.append('loop', formEl.loop.value);
+  fd.append('colors', formEl.colors.value);
+
+  statusDiv.innerHTML = 'Uploading & queueing...';
+  try {
+    const resp = await fetch('/api/gif', { method: 'POST', body: fd });
+    const data = await resp.json();
+    if (!resp.ok) {
+      statusDiv.innerHTML = `<div style="color:red">Upload failed: ${data?.error || resp.statusText}</div>`;
+      return;
+    }
+    const jobId = data.jobId;
+    statusDiv.innerHTML = `<div>Job queued: <strong>${jobId}</strong></div><div id="jobState">State: queued</div><div id="jobInfo"></div>`;
+    // start polling
+    pollJob(jobId);
+  } catch (err) {
+    console.error(err);
+    statusDiv.innerHTML = `<div style="color:red">Request error: ${err.message}</div>`;
+  }
+});
+
+function pollJob(jobId) {
+  if (pollInterval) clearInterval(pollInterval);
+  const jobStateDiv = document.getElementById('jobState');
+  const jobInfoDiv = document.getElementById('jobInfo');
+  async function check() {
+    try {
+      const r = await fetch('/api/job/' + encodeURIComponent(jobId));
+      if (!r.ok) throw new Error('Job status fetch failed');
+      const j = await r.json();
+      jobStateDiv.innerHTML = `State: <strong>${j.state}</strong> — progress: ${j.progress || 0}%`;
+      if (j.result) {
+        // Completed (or succeeded). Show result.
+        const res = j.result;
+        let html = `<div style="margin-top:8px"><strong>Result:</strong></div>`;
+        if (res.gifPath) {
+          html += `<div style="display:flex;gap:12px;align-items:start;margin-top:8px">
+                    <div><img class="result" src="${res.gifPath}" alt="result gif" /></div>
+                    <div>
+                      <div><a href="${res.gifPath}" download><button>Download GIF</button></a></div>
+                      <div style="margin-top:8px"><small>Size: ${Math.round((res.sizeBytes||0)/1024)} KB</small></div>
+                    </div>
+                   </div>`;
+        }
+        if (res.description) {
+          html += `<div style="margin-top:10px"><strong>Description:</strong><div>${escapeHtml(res.description)}</div></div>`;
+        }
+        if (res.tags && res.tags.length) {
+          html += `<div style="margin-top:8px"><strong>Tags:</strong> ${res.tags.map(t=>'<code>'+escapeHtml(t)+'</code>').join(' ')}</div>`;
+        }
+        jobInfoDiv.innerHTML = html;
+        // stop polling
+        clearInterval(pollInterval);
+      }
+      // if failed
+      if (j.state === 'failed') {
+        jobInfoDiv.innerHTML = `<div style="color:red">Job failed. Check server logs.</div>`;
+        clearInterval(pollInterval);
+      }
+    } catch (err) {
+      console.error('poll error', err);
+    }
+  }
+  // poll every 2.5s
+  check();
+  pollInterval = setInterval(check, 2500);
+}
+
+function escapeHtml(s) {
+  if (!s) return '';
+  return s.replace(/[&<>"']/g, (m) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[m]);
+}
+</script>
+</body>
+</html>
